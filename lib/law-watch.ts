@@ -19,14 +19,23 @@ export const WATCH_TARGETS = {
     url: "https://law.go.kr/lsLawLinkInfo.do?lsJoLnkSeq=1007847519&chrClsCd=010202&ancYnChk=0",
   },
   // 찾기쉬운 생활법령정보(법제처) — 행사기간 문구가 살아있는지 교차 확인용
+  // ★ 2026-12 생활법령 사이트 개편으로 주소 체계가 바뀌었다.
+  //   옛 주소(CnpClsMain.laf?csmSeq=629&ccfNo=4&cciNo=4&cnpClsNo=1)는 포털 메인으로 넘어가서
+  //   기간 문구가 전부 '누락'으로 잡혔고, 법은 그대로인데 "법령 변경 감지" 경고가 떴다.
+  //   새 주소 대응: csmSeq→csmfldSeq, ccfNo→itrfldNo, cciNo→itritmNo, cnpClsNo→itrrlNo
   guide: {
     key: "생활법령_임대차계약갱신",
-    url: "https://www.easylaw.go.kr/CSP/CnpClsMain.laf?popMenu=ov&csmSeq=629&ccfNo=4&cciNo=4&cnpClsNo=1",
+    url: "https://www.easylaw.go.kr/CSP/csp1/lifeLawDetail/getLifeLawDetail.do?csmfldSeq=629&csmfldClsfSeq=3&itrfldNo=4&itritmNo=4&itrrlNo=1",
   },
 } as const;
 
 // 이 문구들이 사라지면 = 기간 규정이 바뀌었을 가능성 → 사람이 확인해야 한다.
 const GUIDE_MUST_CONTAIN = ["6개월 전부터", "2개월", "2020년 12월 10일"];
+
+// 받아온 페이지가 '임대차 계약의 갱신' 해설 페이지가 맞는지 확인하는 문구.
+// 이게 없으면 주소가 바뀌어 엉뚱한 페이지(메인 등)를 받은 것이다.
+// 그 경우는 '법령 변경'이 아니라 '확인 실패'로 처리해야 한다. (오경보 방지)
+const GUIDE_PAGE_ANCHORS = ["주택임대차", "묵시적 갱신"];
 
 export type LawSnapshot = {
   /** 시행일 (YYYY-MM-DD) */
@@ -108,10 +117,16 @@ export function parseArticlePage(html: string): LawSnapshot {
 }
 
 /** 생활법령 페이지에서 기간 관련 필수 문구가 살아있는지 */
-export function checkGuidePage(html: string): { ok: boolean; missing: string[] } {
+export function checkGuidePage(html: string): {
+  ok: boolean;
+  missing: string[];
+  /** 해설 페이지 자체를 제대로 받았는지 (false 면 주소 변경·개편 의심) */
+  isGuidePage: boolean;
+} {
   const text = htmlToText(html);
+  const isGuidePage = GUIDE_PAGE_ANCHORS.every((k) => text.includes(k));
   const missing = GUIDE_MUST_CONTAIN.filter((k) => !text.includes(k));
-  return { ok: missing.length === 0, missing };
+  return { ok: isGuidePage && missing.length === 0, missing, isGuidePage };
 }
 
 async function fetchText(url: string): Promise<string> {
@@ -187,6 +202,14 @@ export async function runLawCheck(nowIso: string): Promise<LawCheckResult> {
         `조문 페이지 파싱 실패 (시행일=${snapshot.effectiveDate} 법률번호=${snapshot.lawNumber} 본문=${
           snapshot.bodyHash ? "있음" : "없음"
         })`
+      );
+    }
+
+    // 해설 페이지가 아닌 엉뚱한 페이지를 받았으면 '변경'이 아니라 '확인 실패'다.
+    // (실패로 처리하면 기존 스냅샷이 보존되고, 3회 연속 시 관리자에게 메일이 간다)
+    if (!guide.isGuidePage) {
+      throw new Error(
+        "생활법령 해설 페이지를 받지 못함 (주소 변경·사이트 개편 의심). lib/law-watch.ts 의 guide.url 확인 필요"
       );
     }
 
